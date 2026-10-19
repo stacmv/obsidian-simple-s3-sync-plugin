@@ -13,6 +13,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `make lint` | ESLint on `src/` |
 | `make lint-fix` | ESLint with auto-fix |
 | `make local-install` | Build + copy to Obsidian vault (requires `.env` with `OBSIDIAN_PLUGIN_DIR`) |
+| `make cli-build` / `cli-plan` / `cli-sync` / `cli-watch` | Headless CLI (sync core without Obsidian), see docs/headless-cli.md |
+| `make test-e2e` | Headless CLI e2e against real S3 (test prefix only) |
 | `make release` | Full pipeline: lint → test → build → bump → commit → tag → push → GitHub release |
 | `make release BUMP=minor` | Same but minor/major version bump (default: patch) |
 

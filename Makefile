@@ -1,4 +1,4 @@
-.PHONY: help build dev lint lint-fix test test-watch local-install release clean
+.PHONY: help build dev lint lint-fix test test-watch test-e2e cli-build cli-sync cli-watch cli-plan local-install release clean
 
 help:
 	@echo "Usage: make <target>"
@@ -9,6 +9,11 @@ help:
 	@echo "  lint-fix       Run ESLint with auto-fix"
 	@echo "  test           Run tests"
 	@echo "  test-watch     Run tests in watch mode"
+	@echo "  test-e2e       Headless CLI e2e against REAL S3 (test prefix only; skipped without credentials)"
+	@echo "  cli-build      Build headless CLI (dist/s3sync-cli.cjs)"
+	@echo "  cli-plan       Show what a headless sync would do:  make cli-plan VAULT=/path"
+	@echo "  cli-sync       One headless sync run:               make cli-sync VAULT=/path [ARGS=...]"
+	@echo "  cli-watch      Headless sync loop:                  make cli-watch VAULT=/path [INTERVAL=300]"
 	@echo "  local-install  Build and copy to Obsidian vault (requires .env)"
 	@echo "  release        Lint, test, build, bump version, push, create GitHub release"
 	@echo "                 Use BUMP=minor or BUMP=major to control version increment (default: patch)"
@@ -45,6 +50,34 @@ test:
 test-watch:
 	$(VITEST)
 
+# ── Headless CLI (sync core without Obsidian) ──────────────────────────────────
+# See docs/headless-cli.md. VAULT is a plain directory; S3 settings come from the
+# vault's plugin data.json, S3SYNC_* env or ARGS (--prefix, --bucket, ...).
+
+cli-build:
+	node esbuild.cli.mjs
+
+test-e2e:
+	$(VITEST) run --config vitest.e2e.config.mts
+
+cli-plan: cli-build
+ifndef VAULT
+	$(error VAULT is not set - usage: make cli-plan VAULT=/path/to/vault)
+endif
+	node dist/s3sync-cli.cjs plan --vault "$(VAULT)" $(ARGS)
+
+cli-sync: cli-build
+ifndef VAULT
+	$(error VAULT is not set - usage: make cli-sync VAULT=/path/to/vault)
+endif
+	node dist/s3sync-cli.cjs sync --vault "$(VAULT)" $(ARGS)
+
+cli-watch: cli-build
+ifndef VAULT
+	$(error VAULT is not set - usage: make cli-watch VAULT=/path/to/vault)
+endif
+	node dist/s3sync-cli.cjs watch --vault "$(VAULT)" --interval $(or $(INTERVAL),300) $(ARGS)
+
 # ── Local install ──────────────────────────────────────────────────────────────
 # Requires OBSIDIAN_PLUGIN_DIR in .env, e.g.:
 #   OBSIDIAN_PLUGIN_DIR=O:/obsidian/notes/.obsidian/plugins/simple-s3-sync
@@ -79,4 +112,4 @@ release: lint test build
 # ── Misc ───────────────────────────────────────────────────────────────────────
 
 clean:
-	rm -f main.js main.js.map
+	rm -rf main.js main.js.map dist
