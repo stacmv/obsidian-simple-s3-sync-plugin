@@ -43,7 +43,7 @@ function settings(device: string, extra: Partial<S3SyncSettings> = {}): S3SyncSe
 		s3Endpoint: creds!.endpoint, s3Region: creds!.region, s3Bucket: creds!.bucket, s3Prefix: RUN,
 		s3AccessKey: creds!.access, s3SecretKey: creds!.secret, deviceName: device, syncIntervalMinutes: 0,
 		includePatterns: [], excludePatterns: [".obsidian/**", ".trash/**"], mergeStrategy: "3way-merge",
-		tombstoneRetentionDays: 5, ...extra,
+		tombstoneRetentionDays: 5, requestTimeoutSeconds: 15, ...extra,
 	};
 }
 

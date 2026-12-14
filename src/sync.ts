@@ -7,6 +7,7 @@ import type { HashCache } from "./plan";
 import { shouldSyncFile } from "./filter";
 import { sha256 } from "./hash";
 import { mergeMarkdown } from "./merge";
+import { checkAborted } from "./cancel";
 import * as s3 from "./s3";
 
 export interface SyncResult {
@@ -38,21 +39,19 @@ export type SyncProgressCallback = (
 	result: SyncResult
 ) => void;
 
-export class SyncCancelledError extends Error {
-	constructor() {
-		super("Sync cancelled");
-		this.name = "SyncCancelledError";
-	}
-}
-
-export function checkAborted(signal?: AbortSignal) {
-	if (signal?.aborted) throw new SyncCancelledError();
-}
+// Cancellation lives in its own module because the request layer (s3.ts) needs
+// it too; re-exported here so callers keep importing it from the sync layer.
+export { SyncCancelledError, checkAborted } from "./cancel";
 
 // Extra attempts after the first before giving up on releasing the lock.
-const LOCK_RELEASE_RETRIES = 2;
+// Each attempt is already retried inside the request layer, so the outer loop
+// only needs one more chance.
+const LOCK_RELEASE_RETRIES = 1;
 // Base backoff between release attempts (multiplied by attempt index).
 const LOCK_RELEASE_BACKOFF_MS = 1000;
+// The lock release must not be the slowest part of a sync on a dead network:
+// fail this call quickly instead of waiting out the regular request deadline.
+const LOCK_RELEASE_TIMEOUT_MS = 4000;
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -83,7 +82,11 @@ export async function releaseLock(
 	for (let attempt = 0; attempt <= LOCK_RELEASE_RETRIES; attempt++) {
 		if (attempt > 0) await sleep(LOCK_RELEASE_BACKOFF_MS * attempt);
 		try {
-			await s3.deleteLock(client, bucket, prefix);
+			await s3.withRequestPolicy(
+				client,
+				{ timeoutMs: LOCK_RELEASE_TIMEOUT_MS, attempts: 2 },
+				() => s3.deleteLock(client, bucket, prefix)
+			);
 			return true;
 		} catch (e) {
 			lastErr = e;
@@ -329,6 +332,10 @@ export async function runSync(
 		errors: [],
 	};
 	const { s3Bucket: bucket, s3Prefix: prefix, deviceName } = settings;
+
+	// Wire this run's AbortSignal into the request layer: Cancel must drop the
+	// request that is hanging right now instead of waiting out its deadline.
+	s3.setRequestSignal(client, signal);
 
 	// Paths whose local file was overwritten with remote content in step 4
 	// (clean pulls and conflict keep-both losers). Step 5 uses this to refresh
@@ -820,6 +827,9 @@ export async function runSync(
 		finalSnapshot.lastUpdatedBy = updatedManifest.lastUpdatedBy;
 		await saveCachedData({ manifest: finalSnapshot });
 	} finally {
+		// Detach the (possibly aborted) signal first: the lock must still come
+		// off, so the release itself has to be allowed to make requests.
+		s3.setRequestSignal(client);
 		await releaseLock(client, bucket, prefix, result);
 	}
 

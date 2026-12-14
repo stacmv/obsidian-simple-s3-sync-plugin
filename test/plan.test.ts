@@ -8,6 +8,11 @@ import { TFile } from "obsidian";
 // Mock s3 module
 vi.mock("../src/s3", () => ({
 	getManifest: vi.fn(),
+	// Reachability probe / cancellation wiring run before the first fetch.
+	probeConnection: vi.fn(async () => ({ status: 200, elapsedMs: 1 })),
+	probeTimeoutMs: () => 5000,
+	hostOf: (url: string) => url,
+	setRequestSignal: vi.fn(),
 }));
 
 import { computeSyncPlan } from "../src/plan";
@@ -41,6 +46,7 @@ function makeSettings(): S3SyncSettings {
 		includePatterns: [],
 		excludePatterns: [],
 		mergeStrategy: "keep-both",
+		requestTimeoutSeconds: 15,
 	};
 }
 

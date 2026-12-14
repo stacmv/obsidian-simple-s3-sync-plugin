@@ -1,6 +1,6 @@
 // One headless sync run: the same sequence as BackgroundSync (plan first, no lock on an
 // empty plan, then runSync) but with an fs vault, a state file and optional deletions.
-import type { S3SyncSettings } from "../settings";
+import { getRequestTimeoutMs, type S3SyncSettings } from "../settings";
 import { createS3Client } from "../s3";
 import { computeSyncPlan, type SyncPlan } from "../plan";
 import { runSync, SyncCancelledError, type SyncResult } from "../sync";
@@ -34,7 +34,8 @@ export async function runHeadlessSync(opts: HeadlessRunOptions): Promise<Headles
 		settings.s3Endpoint,
 		settings.s3Region,
 		settings.s3AccessKey,
-		settings.s3SecretKey
+		settings.s3SecretKey,
+		{ requestTimeoutMs: getRequestTimeoutMs(settings) }
 	);
 	const state = new StateStore(
 		opts.statePath,

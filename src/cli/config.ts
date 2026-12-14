@@ -127,6 +127,7 @@ export function resolveOptions(
 		excludePatterns: data.excludePatterns ?? [".obsidian/**", ".trash/**"],
 		mergeStrategy: data.mergeStrategy ?? "3way-merge",
 		tombstoneRetentionDays: data.tombstoneRetentionDays ?? 5,
+		requestTimeoutSeconds: data.requestTimeoutSeconds ?? 15,
 	};
 	const missing = (
 		[

@@ -22,6 +22,11 @@ export interface S3SyncSettings {
 	// keeps the manifest from growing forever for users who actively delete
 	// files. 0 disables GC (tombstones kept forever).
 	tombstoneRetentionDays: number;
+
+	// Deadline for a single S3 request attempt. A request that stalls longer is
+	// retried on a fresh connection; when the endpoint is unreachable this is
+	// what keeps sync from hanging for minutes.
+	requestTimeoutSeconds: number;
 }
 
 export const DEFAULT_SETTINGS: S3SyncSettings = {
@@ -41,7 +46,17 @@ export const DEFAULT_SETTINGS: S3SyncSettings = {
 	mergeStrategy: Platform.isMobile ? "keep-both" : "3way-merge",
 
 	tombstoneRetentionDays: 5,
+
+	requestTimeoutSeconds: 15,
 };
+
+/** Per-attempt request deadline in milliseconds, from the configured seconds. */
+export function getRequestTimeoutMs(settings: S3SyncSettings): number {
+	const seconds = Number.isFinite(settings.requestTimeoutSeconds)
+		? settings.requestTimeoutSeconds
+		: DEFAULT_SETTINGS.requestTimeoutSeconds;
+	return Math.max(1, seconds) * 1000;
+}
 
 export class S3SyncSettingTab extends PluginSettingTab {
 	plugin: SimpleS3SyncPlugin;
@@ -231,6 +246,25 @@ export class S3SyncSettingTab extends PluginSettingTab {
 						const n = parseInt(value, 10);
 						if (!isNaN(n) && n >= 0) {
 							this.plugin.settings.tombstoneRetentionDays = n;
+							await this.plugin.saveSettings();
+						}
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Request timeout (seconds)")
+			.setDesc(
+				"How long one S3 request may take before it is retried on a fresh connection. " +
+					"Lower values make a broken connection fail fast; raise them on very slow links. " +
+					"Large uploads get extra time automatically."
+			)
+			.addText((text) =>
+				text
+					.setValue(String(this.plugin.settings.requestTimeoutSeconds))
+					.onChange(async (value) => {
+						const n = parseInt(value, 10);
+						if (!isNaN(n) && n >= 1) {
+							this.plugin.settings.requestTimeoutSeconds = n;
 							await this.plugin.saveSettings();
 						}
 					})

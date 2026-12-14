@@ -43,6 +43,11 @@ vi.mock("../src/s3", () => ({
 	softDeleteFile: vi.fn(async (_c: any, _b: any, _p: any, path: string) => {
 		s3State.files.delete(path);
 	}),
+	// Request-layer plumbing: nothing to wire in these in-memory tests.
+	setRequestSignal: vi.fn(),
+	withRequestPolicy: vi.fn(
+		async (_c: any, _p: any, work: () => Promise<unknown>) => work()
+	),
 }));
 
 import * as s3 from "../src/s3";
@@ -73,6 +78,7 @@ function settings(deviceName = "me"): S3SyncSettings {
 		includePatterns: [],
 		excludePatterns: [],
 		mergeStrategy: "keep-both",
+		requestTimeoutSeconds: 15,
 		tombstoneRetentionDays: 5,
 	};
 }

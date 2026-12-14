@@ -1,6 +1,6 @@
 import { App, TFile, normalizePath } from "obsidian";
 import type { S3Client } from "@aws-sdk/client-s3";
-import type { S3SyncSettings } from "./settings";
+import { getRequestTimeoutMs, type S3SyncSettings } from "./settings";
 import type { SyncManifest } from "./manifest";
 import { assertManifestNotStale, createEmptyManifest } from "./manifest";
 import { shouldSyncFile } from "./filter";
@@ -41,12 +41,29 @@ export async function computeSyncPlan(
 	// Planning holds no lock and writes nothing, so aborting it is always safe.
 	signal?: AbortSignal
 ): Promise<SyncPlan> {
-	const { s3Bucket: bucket, s3Prefix: prefix } = settings;
+	const { s3Bucket: bucket, s3Prefix: prefix, s3Endpoint } = settings;
 	const entries: SyncPlanEntry[] = [];
 	const hashCache: HashCache = new Map();
 	const planned = new Set<string>();
 
 	checkAborted(signal);
+
+	// Planning is where a run first touches the network, so it also owns the
+	// cancellation wiring and the reachability probe.
+	s3.setRequestSignal(client, signal);
+
+	// Fail fast when the endpoint cannot be reached at all. The manifest fetch
+	// that follows is a large download: on a dead connection it used to sit
+	// there for minutes with a progress bar frozen on "Fetching remote state"
+	// (incident 2026-12-14). Any HTTP answer — even 403 — counts as reachable.
+	if (s3Endpoint) {
+		onProgress?.(`Connecting to ${s3.hostOf(s3Endpoint)}...`);
+		await s3.probeConnection(s3Endpoint, {
+			signal,
+			timeoutMs: s3.probeTimeoutMs(getRequestTimeoutMs(settings)),
+		});
+	}
+
 	onProgress?.("Fetching remote state...");
 
 	const remoteManifest =

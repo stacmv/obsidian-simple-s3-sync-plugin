@@ -1,6 +1,14 @@
 import { App, Modal, Notice, Plugin } from "obsidian";
-import { S3SyncSettings, DEFAULT_SETTINGS, S3SyncSettingTab } from "./settings";
-import { createS3Client, getLock, deleteLock } from "./s3";
+import { S3SyncSettings, DEFAULT_SETTINGS, S3SyncSettingTab, getRequestTimeoutMs } from "./settings";
+import {
+	createS3Client,
+	getLock,
+	deleteLock,
+	hostOf,
+	probeConnection,
+	probeTimeoutMs,
+	setRequestSignal,
+} from "./s3";
 import { isLockStale } from "./manifest";
 import { SyncProgressModal } from "./modal";
 import { BackgroundSync, BackgroundSnapshot } from "./background";
@@ -48,6 +56,12 @@ export default class SimpleS3SyncPlugin extends Plugin {
 			callback: () => this.doResetSyncState(),
 		});
 
+		this.addCommand({
+			id: "test-connection",
+			name: "Test S3 connection",
+			callback: () => this.doTestConnection(),
+		});
+
 		this.addSettingTab(new S3SyncSettingTab(this.app, this));
 		this.setupInterval();
 	}
@@ -81,7 +95,8 @@ export default class SimpleS3SyncPlugin extends Plugin {
 				s.s3Endpoint,
 				s.s3Region,
 				s.s3AccessKey,
-				s.s3SecretKey
+				s.s3SecretKey,
+				{ requestTimeoutMs: getRequestTimeoutMs(s) }
 			);
 		} else {
 			this.s3Client = null;
@@ -246,6 +261,31 @@ export default class SimpleS3SyncPlugin extends Plugin {
 	}
 
 	/**
+	 * Reachability check against the configured endpoint, without touching any
+	 * data. Answers the "is it my network or this device?" question directly:
+	 * a sync that hangs on a blackholed route reports its timing here.
+	 */
+	private async doTestConnection() {
+		const endpoint = this.settings.s3Endpoint;
+		if (!endpoint) {
+			new Notice("Simple S3 Sync: configure the endpoint first");
+			return;
+		}
+		const host = hostOf(endpoint);
+		const timeoutMs = probeTimeoutMs(getRequestTimeoutMs(this.settings));
+		new Notice(`S3 Sync: checking ${host}...`, 2000);
+		try {
+			const probe = await probeConnection(endpoint, { timeoutMs, attempts: 2 });
+			new Notice(
+				`S3 Sync: ${host} is reachable — HTTP ${probe.status} in ${probe.elapsedMs} ms`
+			);
+		} catch (e: any) {
+			new Notice(`S3 Sync: ${e.message}`, 15000);
+			console.error("S3 Sync connection test failed:", e);
+		}
+	}
+
+	/**
 	 * Force-clear a leaked/stuck advisory lock on S3.
 	 *
 	 * A sync that dies after acquiring the lock but before its finally releases
@@ -260,6 +300,9 @@ export default class SimpleS3SyncPlugin extends Plugin {
 			new Notice("Simple S3 Sync: configure S3 settings first");
 			return;
 		}
+		// A previous run may have left its (possibly aborted) signal attached;
+		// this command must be able to make its own requests.
+		setRequestSignal(this.s3Client);
 		const { s3Bucket, s3Prefix } = this.settings;
 		try {
 			const lock = await getLock(this.s3Client, s3Bucket, s3Prefix);
