@@ -128,7 +128,14 @@ describe("FsVault", () => {
 
 	it("ignores symlinks", () => {
 		writeFileSync(path.join(root, "real.md"), "1");
-		require("node:fs").symlinkSync(path.join(root, "real.md"), path.join(root, "link.md"));
+		try {
+			require("node:fs").symlinkSync(path.join(root, "real.md"), path.join(root, "link.md"));
+		} catch (e: any) {
+			// Windows without Developer Mode refuses to create symlinks (EPERM);
+			// nothing to verify there — the walk is exercised on CI/macOS/Linux.
+			if (e?.code === "EPERM" || e?.code === "EACCES") return;
+			throw e;
+		}
 		expect(vault.getFiles().map((f) => f.path)).toEqual(["real.md"]);
 		expect(vault.getAbstractFileByPath("link.md")).toBeNull();
 	});
