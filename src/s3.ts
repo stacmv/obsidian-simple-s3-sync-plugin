@@ -67,6 +67,259 @@ export function hostOf(url: string): string {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// TLS trust failures
+// ---------------------------------------------------------------------------
+//
+// A handshake that the device's certificate store rejects is NOT a network
+// problem: the endpoint answered, the chain was simply not trusted. The
+// platforms word it differently — Android's Conscrypt says "Trust anchor for
+// certification path not found", iOS says "the certificate is not trusted",
+// Chromium says "ERR_CERT_AUTHORITY_INVALID" — and the plugin folded all of
+// them into "Cannot reach host: no answer within 5s ... Check the internet
+// connection", which sent the reader after the router instead of after the
+// certificate chain.
+//
+// The HTTP API does not expose the chain the endpoint presented, so the
+// message names the host, the reason and the ways out. Which root a given
+// endpoint chains to is provider-specific: scripts/s3-chain.mjs prints it.
+
+/** Why a TLS handshake was refused. */
+export type TlsFailureReason =
+	/** The device does not trust the root the chain ends at. */
+	| "untrusted-root"
+	/** The certificate does not cover this host name. */
+	| "hostname-mismatch"
+	/** The certificate is outside its validity window. */
+	| "expired";
+
+/**
+ * Signature of a rejected certificate, grouped by reason.
+ *
+ * Order matters: the more specific reasons are tested first, because a JVM
+ * expiry failure also arrives wrapped in a CertPathValidatorException, which
+ * on its own says nothing about the cause.
+ */
+const TLS_SIGNATURES: ReadonlyArray<readonly [TlsFailureReason, readonly RegExp[]]> = [
+	[
+		"expired",
+		[
+			/err_cert_date_invalid/i,
+			/certificatenotyetvalid/i,
+			/notvalidexception/i,
+			/certificate (?:has )?expired/i,
+			/certificate_expired/i,
+		],
+	],
+	[
+		"hostname-mismatch",
+		[
+			/err_cert_common_name_invalid/i,
+			/errsslhostnamemismatch/i,
+			/no subject alternative names/i,
+			/hostname mismatch/i,
+			/doesn't match (?:the )?(?:alternative name|common name)/i,
+		],
+	],
+	[
+		"untrusted-root",
+		[
+			/trust anchor for certification path not found/i,
+			/unable to find valid certification path/i,
+			/unable to get local issuer certificate/i,
+			/unable to verify the first certificate/i,
+			/self[- ]signed certificate/i,
+			/err_cert_authority_invalid/i,
+			/certificate is not trusted/i,
+			/nsurlerrordomainservercertificateuntrusted/i,
+			/certificate verify failed/i,
+		],
+	],
+];
+
+/** One link of an error chain: its message and its class name. */
+interface ErrorLink {
+	message: string;
+	name: string;
+}
+
+/** Every link of the error chain, outermost first. */
+function errorChain(error: unknown): ErrorLink[] {
+	const links: ErrorLink[] = [];
+	let current: any = error;
+	for (let depth = 0; depth < 4 && current != null; depth++) {
+		if (typeof current === "string") {
+			links.push({ message: current, name: "" });
+			break;
+		}
+		if (current instanceof Error) {
+			links.push({ message: current.message ?? "", name: current.name ?? "" });
+			current = current.cause;
+			continue;
+		}
+		if (typeof current === "object") {
+			const message =
+				["message", "reason", "detail", "code"]
+					.map((key) => current[key])
+					.find((value) => typeof value === "string") ?? "";
+			links.push({ message, name: current.name ?? "" });
+			current = current.cause;
+			continue;
+		}
+		links.push({ message: String(current), name: "" });
+		break;
+	}
+	return links;
+}
+
+/**
+ * The reason a TLS handshake was refused, or null when the failure is
+ * something else (a timeout, a refused connection, an HTTP error).
+ */
+export function classifyTlsFailure(error: unknown): TlsFailureReason | null {
+	const text = errorChain(error)
+		.map((link) => [link.message, link.name].filter(Boolean).join(" | "))
+		.join(" | ");
+	if (!text) return null;
+	for (const [reason, patterns] of TLS_SIGNATURES) {
+		if (patterns.some((pattern) => pattern.test(text))) return reason;
+	}
+	return null;
+}
+
+/**
+ * The most specific message of the chain — what the platform actually said.
+ *
+ * The deepest link carries the specifics ("Trust anchor for certification path
+ * not found"), while the outermost one is often a wrapper ("fetch failed").
+ * The class name is only a fallback: on its own it says nothing.
+ */
+function tlsDetail(error: unknown): string {
+	const links = errorChain(error);
+	const deepest = links[links.length - 1];
+	let detail = deepest?.message?.trim() ?? "";
+	if (!detail) {
+		// No message: the class name may still carry the reason.
+		for (let i = links.length - 1; i >= 0; i--) {
+			if (links[i].message.trim()) {
+				detail = links[i].message.trim();
+				break;
+			}
+		}
+	}
+	if (!detail) detail = deepest?.name?.trim() || "the handshake was refused";
+	return detail.length > 160 ? `${detail.slice(0, 157)}...` : detail;
+}
+
+/** What the reader needs to know, in the order they need it. */
+function tlsTrustHeadline(endpoint: string, reason: TlsFailureReason): string {
+	const host = hostOf(endpoint) || endpoint;
+	switch (reason) {
+		case "hostname-mismatch":
+			return `TLS certificate rejected by this device: ${host} — the endpoint answered, but its certificate does not cover this host name.`;
+		case "expired":
+			return `TLS certificate rejected by this device: ${host} — the endpoint answered, but its certificate is outside its validity window.`;
+		default:
+			return `TLS certificate rejected by this device: ${host} — the endpoint answered, but this device does not trust the root its certificate chain ends at.`;
+	}
+}
+
+/** The reasons, spelled out, plus the ways out. */
+function tlsTrustAdvice(reason: TlsFailureReason, detail: string): string[] {
+	const lines: string[] = [];
+	switch (reason) {
+		case "hostname-mismatch":
+			lines.push(`Platform said: ${detail}`);
+			lines.push("This is a certificate problem, not a network problem.");
+			lines.push("Fix: correct the endpoint address in the plugin settings.");
+			break;
+		case "expired":
+			lines.push(`Platform said: ${detail}`);
+			lines.push("This is a certificate problem, not a network problem.");
+			lines.push(
+				"Fix: check the device's date and time (a wrong clock breaks every certificate), or wait for the provider to renew the certificate."
+			);
+			break;
+		default:
+			lines.push(`Platform said: ${detail}`);
+			lines.push(
+				"This is a certificate-trust problem, not a network problem: the endpoint answered, and the handshake was refused because the device's certificate store does not trust the chain's root."
+			);
+			lines.push("Fix, in order of how likely it is to work:");
+			lines.push(
+				"1. Update the OS. Certificate roots ship with OS updates, and a root issued in the last couple of years is simply missing from older systems."
+			);
+			lines.push(
+				"2. Point the plugin at another endpoint host for the same bucket whose chain is rooted in an older, widely trusted CA. The bucket, keys and region stay the same — only the hostname changes."
+			);
+			lines.push(
+				"3. Install that root into the system certificate store. On Android, apps ignore user-installed roots, so this needs a system-level install."
+			);
+			lines.push(
+				"scripts/s3-chain.mjs prints the chain of any endpoint, and docs/troubleshooting.md explains which hosts are affected."
+			);
+			break;
+	}
+	return lines;
+}
+
+/**
+ * A handshake the device refused to trust.
+ *
+ * Distinct from S3UnreachableError (nothing answered) and from
+ * S3RequestTimeoutError (the answer never came): here the endpoint answered
+ * and the certificate was the problem.
+ */
+export class S3TlsTrustError extends Error {
+	/** The advice lines, for UIs that can show more than one paragraph. */
+	readonly advice: string[];
+
+	constructor(
+		readonly endpoint: string,
+		readonly reason: TlsFailureReason,
+		readonly detail: string
+	) {
+		super(tlsTrustHeadline(endpoint, reason));
+		this.name = "S3TlsTrustError";
+		this.advice = tlsTrustAdvice(reason, detail);
+	}
+
+	/** Headline plus advice, one line per entry. */
+	get fullText(): string {
+		return [this.message, ...this.advice].join("\n");
+	}
+}
+
+/** Wraps a transport error as an S3TlsTrustError, or returns it unchanged. */
+export function asTlsTrustError(error: unknown, endpoint: string): unknown {
+	if (error instanceof S3TlsTrustError) return error;
+	const reason = classifyTlsFailure(error);
+	if (!reason) return error;
+	return new S3TlsTrustError(endpoint, reason, tlsDetail(error));
+}
+
+/**
+ * The headline and the advice of an error, ready for a UI.
+ *
+ * Most errors are one line; a TLS trust failure carries a list of ways out,
+ * which a toast cannot hold but a dialog can.
+ */
+export interface ErrorReport {
+	/** One line: what happened. */
+	message: string;
+	/** What to do about it, one step per line. Empty for ordinary errors. */
+	advice: string[];
+}
+
+/** Splits any error into a headline and advice lines. */
+export function describeError(error: unknown): ErrorReport {
+	if (error instanceof S3TlsTrustError) {
+		return { message: error.message, advice: error.advice };
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	return { message, advice: [] };
+}
+
 /**
  * The probe must be much faster than a regular request: its whole job is to
  * tell the user "no connection" before a sync can stall.
@@ -210,6 +463,10 @@ export async function withRetries<T>(
 			if (!options.isRetryable?.(value) || attempt === attempts) return value;
 		} catch (error) {
 			if (error instanceof SyncCancelledError) throw error;
+			// A refused certificate is a permanent answer: the same handshake on
+			// a fresh socket fails the same way. Retrying it only delays the
+			// explanation the user needs.
+			if (error instanceof S3TlsTrustError) throw error;
 			lastError = error;
 			if (attempt === attempts) throw error;
 		}
@@ -240,6 +497,8 @@ export async function probeConnection(
 					method: "HEAD",
 					headers: { "cache-control": "no-cache", pragma: "no-cache" },
 					throw: false,
+				}).catch((error) => {
+					throw asTlsTrustError(error, endpoint);
 				}),
 			{
 				timeoutMs,
@@ -252,6 +511,10 @@ export async function probeConnection(
 		return { status: response.status, elapsedMs: Date.now() - started };
 	} catch (error) {
 		if (error instanceof SyncCancelledError) throw error;
+		// The endpoint answered but its certificate was refused: that is a
+		// trust problem, not an unreachable host. Saying "no answer" here sent
+		// the reader to the router instead of to the certificate chain.
+		if (error instanceof S3TlsTrustError) throw error;
 		throw new S3UnreachableError(endpoint, timeoutMs, attempts, error);
 	}
 }
@@ -346,6 +609,8 @@ export function obsidianRequestHandler(options: RequestHandlerOptions = {}) {
 						headers,
 						body: body,
 						throw: false,
+					}).catch((error) => {
+						throw asTlsTrustError(error, url);
 					}),
 				{
 					timeoutMs,

@@ -89,6 +89,13 @@
 	color: var(--text-error);
 }
 
+/* How to fix the error, one step per line. */
+.s3-step-advice {
+	display: block;
+	margin-top: 4px;
+	color: var(--text-muted);
+}
+
 .s3-step-counts {
 	color: var(--text-faint);
 }

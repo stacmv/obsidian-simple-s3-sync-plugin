@@ -74,6 +74,14 @@ Binary files always use keep-both.
 | Exclude patterns | `.obsidian/**`, `.trash/**` | Glob patterns to exclude |
 | Merge strategy | `3way-merge` (desktop) / `keep-both` (mobile) | How to resolve conflicts |
 
+## Troubleshooting
+
+**"Trust anchor for certification path not found" on mobile** — the endpoint answered, but the
+device's certificate store does not trust the root its chain ends at. Chrome keeps its own root
+list, Obsidian on mobile uses the OS one, so a URL that opens in Chrome can still be refused here.
+See [docs/troubleshooting.md](docs/troubleshooting.md) for the full explanation, a script that
+prints any endpoint's chain (`node scripts/s3-chain.mjs https://s3.example.com`), and the fixes.
+
 ## Development
 
 ```bash

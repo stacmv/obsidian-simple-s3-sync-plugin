@@ -2,6 +2,7 @@ import { App, Modal, Notice, Plugin } from "obsidian";
 import { S3SyncSettings, DEFAULT_SETTINGS, S3SyncSettingTab, getRequestTimeoutMs } from "./settings";
 import {
 	createS3Client,
+	describeError,
 	getLock,
 	deleteLock,
 	hostOf,
@@ -280,7 +281,10 @@ export default class SimpleS3SyncPlugin extends Plugin {
 				`S3 Sync: ${host} is reachable — HTTP ${probe.status} in ${probe.elapsedMs} ms`
 			);
 		} catch (e: any) {
-			new Notice(`S3 Sync: ${e.message}`, 15000);
+			// A refused certificate is not a network problem; the notice must
+			// not send the reader to the router.
+			const report = describeError(e);
+			new Notice(`S3 Sync: ${report.message}\n${report.advice.join("\n")}`, 15000);
 			console.error("S3 Sync connection test failed:", e);
 		}
 	}

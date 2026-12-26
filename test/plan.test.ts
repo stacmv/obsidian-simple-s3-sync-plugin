@@ -14,12 +14,12 @@ vi.mock("../src/s3", () => ({
 	hostOf: (url: string) => url,
 	setRequestSignal: vi.fn(),
 }));
-
 import { computeSyncPlan } from "../src/plan";
 import { SyncCancelledError } from "../src/sync";
-import { getManifest } from "../src/s3";
+import { getManifest, probeConnection } from "../src/s3";
 
 const mockedGetManifest = vi.mocked(getManifest);
+const mockedProbe = vi.mocked(probeConnection);
 
 function makeEntry(overrides: Partial<ManifestEntry> & { path: string; sha256: string }): ManifestEntry {
 	return {
@@ -444,5 +444,26 @@ describe("computeSyncPlan — cancellation", () => {
 			}, ctrl.signal)
 		).rejects.toBeInstanceOf(SyncCancelledError);
 		expect(read.mock.calls.length).toBeLessThan(5);
+	});
+});
+
+describe("computeSyncPlan — a refused certificate stops the plan at once", () => {
+	// The reachability probe runs before the manifest download. When the
+	// device refuses the endpoint's certificate there is nothing to plan:
+	// the error must reach the user as a certificate problem, not as a
+	// mysterious failure half-way through the file comparison.
+	it("propagates the TLS failure from the probe without fetching the manifest", async () => {
+		const tlsError = new Error("Trust anchor for certification path not found");
+		mockedProbe.mockRejectedValueOnce(tlsError);
+		mockedGetManifest.mockClear();
+
+		const app = makeMockApp([{ path: "a.md", mtime: 1, content: "a" }]);
+		// The probe only runs when an endpoint is configured.
+		const settings = { ...makeSettings(), s3Endpoint: "https://s3.example.com" };
+
+		await expect(
+			computeSyncPlan(app, {} as any, settings, createEmptyManifest("phone"))
+		).rejects.toBe(tlsError);
+		expect(mockedGetManifest).not.toHaveBeenCalled();
 	});
 });
