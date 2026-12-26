@@ -105,9 +105,13 @@ async function main(): Promise<number> {
 					await once(o, ctl.signal, false, first && o.resetState);
 				} catch (e: any) {
 					if (e instanceof UsageError) throw e;
+					// The terminal has room for the whole story, and it is
+					// pipeable — a long report beats a one-line summary here.
 					const report = describeError(e);
 					out(`sync failed: ${report.message}`);
-					for (const line of report.advice) out(`  ${line}`);
+					for (const line of report.fullText.split("\n").slice(1)) {
+						out(line ? `  ${line}` : "");
+					}
 				}
 				first = false;
 				if (ctl.signal.aborted) return 0;
@@ -120,7 +124,9 @@ async function main(): Promise<number> {
 		// A refused certificate carries a fix list; the terminal has room for it.
 		const report = describeError(e);
 		out(`failed: ${report.message}`);
-		for (const line of report.advice) out(`  ${line}`);
+		for (const line of report.fullText.split("\n").slice(1)) {
+			out(line ? `  ${line}` : "");
+		}
 		return e instanceof UsageError ? 2 : 1;
 	} finally {
 		await release?.();

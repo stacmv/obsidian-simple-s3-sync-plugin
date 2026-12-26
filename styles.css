@@ -4,6 +4,9 @@
 
 .s3-sync-progress-modal {
 	max-width: 500px;
+	/* On a short screen the error text must not run off the bottom. */
+	max-height: 80vh;
+	overflow-y: auto;
 }
 
 /* Step list --------------------------------------------------------------- */
@@ -87,13 +90,24 @@
 
 .s3-step-detail-error {
 	color: var(--text-error);
+	/* The headline of an error must be readable, not 12px muted grey. */
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 1.45;
 }
 
 /* How to fix the error, one step per line. */
 .s3-step-advice {
 	display: block;
 	margin-top: 4px;
+	font-size: 12px;
+	line-height: 1.5;
 	color: var(--text-muted);
+}
+
+/* The copyable details are long — let them wrap instead of scrolling. */
+.s3-step-detail {
+	white-space: normal;
 }
 
 .s3-step-counts {

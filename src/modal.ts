@@ -1,4 +1,4 @@
-import { App, Modal } from "obsidian";
+import { App, Modal, Notice } from "obsidian";
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { S3SyncSettings } from "./settings";
 import type { SyncManifest } from "./manifest";
@@ -7,6 +7,7 @@ import type { SyncResult } from "./sync";
 import { computeSyncPlan } from "./plan";
 import { runSync, SyncCancelledError } from "./sync";
 import { describeError } from "./s3";
+import { copyText } from "./clipboard";
 import type { BackgroundSync, BackgroundSnapshot } from "./background";
 
 // ---------------------------------------------------------------------------
@@ -95,6 +96,8 @@ export class SyncProgressModal extends Modal {
 	private result: SyncResult | null = null;
 	private errorMessage = "";
 	private errorAdvice: string[] = [];
+	/** The whole story, for the clipboard. */
+	private errorFullText = "";
 	private _finished = false;
 
 	private abortController: AbortController | null = null;
@@ -213,6 +216,7 @@ export class SyncProgressModal extends Modal {
 		this.result = s.result;
 		this.errorMessage = s.errorMessage;
 		this.errorAdvice = s.errorAdvice ?? [];
+		this.errorFullText = s.errorFullText ?? s.errorMessage;
 		this.render();
 	}
 
@@ -309,6 +313,7 @@ export class SyncProgressModal extends Modal {
 		const report = describeError(e);
 		this.errorMessage = report.message;
 		this.errorAdvice = report.advice;
+		this.errorFullText = report.fullText;
 	}
 
 	// -----------------------------------------------------------------------
@@ -479,12 +484,34 @@ export class SyncProgressModal extends Modal {
 
 		} else {
 			// done, error, cancelled
+			if (this.state === "error" && this.errorFullText) {
+				// The dialog holds the headline and the short fix list; the full
+				// story (endpoint, platform wording, all three ways out) is one
+				// tap away in the clipboard — selecting text in a small window
+				// on a phone is a chore.
+				const copyBtn = this.buttonRow.createEl("button", {
+					text: "Copy details",
+				});
+				copyBtn.addEventListener("click", () => this.copyErrorDetails());
+			}
+
 			const closeBtn = this.buttonRow.createEl("button", {
 				text: "Close",
 				cls: this.state === "done" ? "mod-cta" : "",
 			});
 			closeBtn.addEventListener("click", () => this.close());
 		}
+	}
+
+	/** Copies the full error report and says so. */
+	private async copyErrorDetails() {
+		const ok = await copyText(this.errorFullText);
+		new Notice(
+			ok
+				? "S3 Sync: error details copied to the clipboard."
+				: "S3 Sync: could not copy — the error text is above.",
+			4000
+		);
 	}
 
 	private formatCounts(r: SyncResult): string {
