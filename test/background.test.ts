@@ -11,6 +11,7 @@ vi.mock("../src/sync", async (importOriginal) => ({
 import { BackgroundSync, BackgroundSnapshot } from "../src/background";
 import { computeSyncPlan } from "../src/plan";
 import { runSync, SyncCancelledError } from "../src/sync";
+import { S3TlsTrustError } from "../src/s3";
 
 const mockedPlan = vi.mocked(computeSyncPlan);
 const mockedRunSync = vi.mocked(runSync);
@@ -115,6 +116,24 @@ describe("BackgroundSync", () => {
 		const final = await makeBackground().run();
 
 		expect(final).toMatchObject({ phase: "error", errorMessage: "network down" });
+	});
+
+	it("carries the fix list of a refused certificate into the snapshot", async () => {
+		mockedPlan.mockRejectedValue(
+			new S3TlsTrustError(
+				"https://s3.example.com",
+				"untrusted-root",
+				"Trust anchor for certification path not found"
+			)
+		);
+		const final = await makeBackground().run();
+
+		expect(final.phase).toBe("error");
+		expect(final.errorMessage).toMatch(/certificate/i);
+		// The fix list is the whole point of the error: it must survive the
+		// trip through the snapshot, not be flattened into one string.
+		expect(final.errorAdvice.length).toBeGreaterThan(0);
+		expect(final.errorAdvice.join(" ")).toMatch(/Update the OS/);
 	});
 
 	it("stops notifying a listener after it unsubscribes", async () => {

@@ -5,6 +5,7 @@ import type { SyncManifest } from "./manifest";
 import type { SyncResult } from "./sync";
 import { computeSyncPlan } from "./plan";
 import { runSync, SyncCancelledError } from "./sync";
+import { describeError } from "./s3";
 
 export type BackgroundPhase = "planning" | "syncing" | "done" | "error" | "cancelled";
 
@@ -19,6 +20,8 @@ export interface BackgroundSnapshot {
 	detail: string;
 	result: SyncResult | null;
 	errorMessage: string;
+	/** How to fix the error, one step per line (only a TLS trust failure has any). */
+	errorAdvice: string[];
 }
 
 export type BackgroundListener = (snapshot: BackgroundSnapshot) => void;
@@ -45,6 +48,7 @@ export class BackgroundSync {
 		detail: "connecting...",
 		result: null,
 		errorMessage: "",
+		errorAdvice: [],
 	};
 
 	constructor(
@@ -131,7 +135,13 @@ export class BackgroundSync {
 			if (e instanceof SyncCancelledError) {
 				this.update({ phase: "cancelled", detail: "" });
 			} else {
-				this.update({ phase: "error", detail: "", errorMessage: e?.message ?? String(e) });
+				const report = describeError(e);
+				this.update({
+					phase: "error",
+					detail: "",
+					errorMessage: report.message,
+					errorAdvice: report.advice,
+				});
 			}
 		}
 		return this.state;

@@ -15,9 +15,12 @@ vi.mock("obsidian", async (importOriginal) => {
 
 import { requestUrl } from "obsidian";
 import {
+	classifyTlsFailure,
+	describeError,
 	obsidianRequestHandler,
 	probeConnection,
 	S3RequestTimeoutError,
+	S3TlsTrustError,
 	S3UnreachableError,
 } from "../src/s3";
 import { SyncCancelledError } from "../src/cancel";
@@ -207,5 +210,144 @@ describe("probeConnection — tell the user about a dead connection, quickly", (
 		expect(vi.mocked(requestUrl)).toHaveBeenCalledWith(
 			expect.objectContaining({ method: "HEAD", throw: false })
 		);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// TLS trust failures (incident 2026-12-26)
+// ---------------------------------------------------------------------------
+//
+// A phone refused the endpoint's certificate with "Trust anchor for
+// certification path not found" — the device's CA store does not contain the
+// root the chain ends at. The plugin reported that as "Cannot reach host: no
+// answer within 5s ... Check the internet connection", which sent the reader
+// to the router instead of to the certificate chain.
+//
+// These tests pin the replacement behaviour: a refused certificate is its own
+// error, it names the endpoint and says what to do, and it is not retried —
+// the same handshake on a fresh socket fails the same way.
+
+describe("TLS trust failures — a refused certificate is not a dead network", () => {
+	beforeEach(() => {
+		vi.mocked(requestUrl).mockReset();
+	});
+
+	/** The Android/Conscrypt wording, wrapped the way the platform wraps it. */
+	function androidTrustError(message = "Trust anchor for certification path not found") {
+		const err = new Error(message) as Error & { cause?: unknown };
+		err.name = "SSLHandshakeException";
+		err.cause = new Error("java.security.cert.CertPathValidatorException: " + message);
+		return err;
+	}
+
+	it("classifies the platform wordings", () => {
+		expect(classifyTlsFailure(androidTrustError())).toBe("untrusted-root");
+		expect(classifyTlsFailure(new Error("ERR_CERT_AUTHORITY_INVALID"))).toBe(
+			"untrusted-root"
+		);
+		expect(
+			classifyTlsFailure(new Error("The certificate is not trusted"))
+		).toBe("untrusted-root");
+		expect(
+			classifyTlsFailure(new Error("ERR_CERT_COMMON_NAME_INVALID"))
+		).toBe("hostname-mismatch");
+		expect(classifyTlsFailure(new Error("Hostname mismatch"))).toBe(
+			"hostname-mismatch"
+		);
+		expect(classifyTlsFailure(new Error("certificate has expired"))).toBe("expired");
+		expect(classifyTlsFailure(new Error("NotValidException: expired"))).toBe(
+			"expired"
+		);
+	});
+
+	it("leaves ordinary network failures alone", () => {
+		expect(classifyTlsFailure(new Error("ECONNREFUSED"))).toBeNull();
+		expect(classifyTlsFailure(new Error("getaddrinfo ENOTFOUND"))).toBeNull();
+		expect(classifyTlsFailure(new Error("S3RequestTimeoutError-ish"))).toBeNull();
+	});
+
+	it("sees through the wrapper Node's fetch puts around a TLS failure", () => {
+		// The headless CLI goes through fetch, which hides the cause in
+		// error.cause and says only "fetch failed".
+		const wrapped = new TypeError("fetch failed") as TypeError & { cause?: unknown };
+		wrapped.cause = new Error(
+			"self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca"
+		);
+		expect(classifyTlsFailure(wrapped)).toBe("untrusted-root");
+
+		const untrusted = new TypeError("fetch failed") as TypeError & { cause?: unknown };
+		untrusted.cause = new Error("unable to verify the first certificate");
+		expect(classifyTlsFailure(untrusted)).toBe("untrusted-root");
+	});
+
+	it("quotes what the platform actually said, not the wrapper or the class name", async () => {
+		// The deepest link carries the reason; the outer one says only
+		// "fetch failed" and its class name ("TypeError") says nothing.
+		const wrapped = new TypeError("fetch failed") as TypeError & { cause?: unknown };
+		wrapped.cause = new Error("self-signed certificate");
+
+		vi.mocked(requestUrl).mockRejectedValue(wrapped);
+
+		const error = await probeConnection("https://s3.example.com", {
+			timeoutMs: 10,
+			attempts: 1,
+		}).catch((e) => e);
+
+		expect(error).toBeInstanceOf(S3TlsTrustError);
+		expect(error.detail).toBe("self-signed certificate");
+		expect(error.advice.join(" ")).toContain("self-signed certificate");
+	});
+
+	it("reports a refused certificate instead of an unreachable host", async () => {
+		vi.mocked(requestUrl).mockRejectedValue(androidTrustError());
+
+		const error = await probeConnection("https://s3.example.com", {
+			timeoutMs: 10,
+			attempts: 2,
+		}).catch((e) => e);
+
+		expect(error).toBeInstanceOf(S3TlsTrustError);
+		// The endpoint answered; saying "no answer" would be a lie.
+		expect(error).not.toBeInstanceOf(S3UnreachableError);
+		expect(error.message).toMatch(/s3\.example\.com/);
+		expect(error.message).toMatch(/certificate/i);
+		expect(error.message).not.toMatch(/internet connection/i);
+		expect(error.advice.join(" ")).toMatch(/Update the OS/);
+	});
+
+	it("does not retry a refused certificate", async () => {
+		vi.mocked(requestUrl).mockRejectedValue(androidTrustError());
+
+		await probeConnection("https://s3.example.com", {
+			timeoutMs: 10,
+			attempts: 3,
+		}).catch((e) => e);
+
+		// The same handshake on a fresh socket fails the same way: retrying
+		// only delays the explanation.
+		expect(vi.mocked(requestUrl)).toHaveBeenCalledTimes(1);
+	});
+
+	it("surfaces a refused certificate through the request handler", async () => {
+		vi.mocked(requestUrl).mockRejectedValue(androidTrustError());
+
+		const handler = obsidianRequestHandler({ timeoutMs: 50 });
+
+		await expect(handler.handle(getRequest())).rejects.toBeInstanceOf(
+			S3TlsTrustError
+		);
+		expect(vi.mocked(requestUrl)).toHaveBeenCalledTimes(1);
+	});
+
+	it("splits an error into a headline and advice", () => {
+		const plain = describeError(new Error("boom"));
+		expect(plain.message).toBe("boom");
+		expect(plain.advice).toEqual([]);
+
+		const tls = describeError(
+			new S3TlsTrustError("https://s3.example.com", "untrusted-root", "no anchor")
+		);
+		expect(tls.message).toMatch(/certificate/i);
+		expect(tls.advice.length).toBeGreaterThan(0);
 	});
 });

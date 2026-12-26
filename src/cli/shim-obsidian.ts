@@ -64,6 +64,13 @@ export interface App {
 
 export const Platform = { isMobile: false };
 
+// The CLI imports settings.ts for getRequestTimeoutMs only, but that module
+// also declares the settings tab, which extends PluginSettingTab. The tab is
+// never instantiated outside Obsidian, so stubs are enough to satisfy the
+// import — the same trick the test mock uses.
+export class PluginSettingTab {}
+export class Setting {}
+
 /** Same normalisation as Obsidian: forward slashes, no duplicate/leading/trailing slashes. */
 export function normalizePath(path: string): string {
 	const p = path

@@ -6,6 +6,7 @@ import type { SyncAction, SyncPlan, SyncPlanEntry, HashCache } from "./plan";
 import type { SyncResult } from "./sync";
 import { computeSyncPlan } from "./plan";
 import { runSync, SyncCancelledError } from "./sync";
+import { describeError } from "./s3";
 import type { BackgroundSync, BackgroundSnapshot } from "./background";
 
 // ---------------------------------------------------------------------------
@@ -93,6 +94,7 @@ export class SyncProgressModal extends Modal {
 	private hashCache: HashCache | null = null;
 	private result: SyncResult | null = null;
 	private errorMessage = "";
+	private errorAdvice: string[] = [];
 	private _finished = false;
 
 	private abortController: AbortController | null = null;
@@ -210,6 +212,7 @@ export class SyncProgressModal extends Modal {
 		this.stepDetail = s.detail;
 		this.result = s.result;
 		this.errorMessage = s.errorMessage;
+		this.errorAdvice = s.errorAdvice ?? [];
 		this.render();
 	}
 
@@ -227,6 +230,9 @@ export class SyncProgressModal extends Modal {
 	private async startPlanning() {
 		this.state = "planning";
 		this.currentStep = 0;
+		// A previous run's fix list must not linger behind the new one.
+		this.errorMessage = "";
+		this.errorAdvice = [];
 		this.render();
 		this.abortController = new AbortController();
 
@@ -249,7 +255,7 @@ export class SyncProgressModal extends Modal {
 			this.render();
 		} catch (e: any) {
 			this.state = e instanceof SyncCancelledError ? "cancelled" : "error";
-			this.errorMessage = e.message;
+			this.setError(e);
 			this.render();
 		}
 	}
@@ -288,10 +294,21 @@ export class SyncProgressModal extends Modal {
 				this.state = "cancelled";
 			} else {
 				this.state = "error";
-				this.errorMessage = e.message;
+				this.setError(e);
 			}
 			this.render();
 		}
+	}
+
+	/**
+	 * Stores what went wrong. A TLS trust failure carries advice lines that
+	 * deserve their own paragraphs — the fix list is the whole point of the
+	 * error, and a single run-on line in a 12px detail row would hide it.
+	 */
+	private setError(e: unknown) {
+		const report = describeError(e);
+		this.errorMessage = report.message;
+		this.errorAdvice = report.advice;
 	}
 
 	// -----------------------------------------------------------------------
@@ -357,6 +374,10 @@ export class SyncProgressModal extends Modal {
 		} else if (this.state === "error") {
 			this.detailEl.setText(this.errorMessage);
 			this.detailEl.addClass("s3-step-detail-error");
+			for (const line of this.errorAdvice) {
+				this.detailEl.createEl("br");
+				this.detailEl.createSpan({ text: line, cls: "s3-step-advice" });
+			}
 		} else if (this.state === "cancelled") {
 			this.detailEl.setText("Sync was cancelled. Partial changes may have been applied.");
 		} else if (this.state === "done" && this.result) {
