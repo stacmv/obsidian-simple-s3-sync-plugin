@@ -22,6 +22,8 @@ export interface BackgroundSnapshot {
 	errorMessage: string;
 	/** How to fix the error, one step per line (only a TLS trust failure has any). */
 	errorAdvice: string[];
+	/** The whole story, for the clipboard. */
+	errorFullText: string;
 }
 
 export type BackgroundListener = (snapshot: BackgroundSnapshot) => void;
@@ -49,6 +51,7 @@ export class BackgroundSync {
 		result: null,
 		errorMessage: "",
 		errorAdvice: [],
+		errorFullText: "",
 	};
 
 	constructor(
@@ -141,6 +144,7 @@ export class BackgroundSync {
 					detail: "",
 					errorMessage: report.message,
 					errorAdvice: report.advice,
+					errorFullText: report.fullText,
 				});
 			}
 		}

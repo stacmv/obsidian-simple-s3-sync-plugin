@@ -68,8 +68,28 @@ Now a refused certificate is its own error (`S3TlsTrustError` in `src/s3.ts`):
 - it is **not retried**: the same handshake on a fresh socket fails the same way, so retrying only
   delayed the explanation.
 
-The error surfaces in the sync modal as a headline plus the fix list, and in the
-"Test S3 connection" command.
+### What you see, and how to get the rest
+
+The sync modal shows a headline and three to five short lines:
+
+```
+Certificate of s3.timeweb.cloud is not trusted by this device
+The endpoint answered, but this device does not trust the root its certificate chain ends at.
+Fix, most likely first:
+1. Update the OS — certificate roots ship with OS updates.
+2. Use another endpoint host for the same bucket (same bucket, keys and region).
+3. Install that root into the system certificate store.
+```
+
+A dialog on a phone has room for that and no more, and selecting text in a small window is a
+chore — so the **Copy details** button puts the whole report on the clipboard: the endpoint, the
+reason, the platform's own wording ("Trust anchor for certification path not found") and all
+three fixes spelled out. Paste it into a chat, a bug report or a note.
+
+The "Test S3 connection" command does the same: a short notice, and the details copied to the
+clipboard.
+
+In the headless CLI the full report is printed — a terminal has room for it.
 
 ### If another app on the same phone syncs fine
 

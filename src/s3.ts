@@ -211,56 +211,52 @@ function tlsDetail(error: unknown): string {
 	return detail.length > 160 ? `${detail.slice(0, 157)}...` : detail;
 }
 
-/** What the reader needs to know, in the order they need it. */
+/**
+ * The one line that fits a dialog: what happened, in a few words.
+ *
+ * A dialog on a phone has room for a headline and a couple of short lines,
+ * nothing more. The long explanation goes into the clipboard instead
+ * (S3TlsTrustError.fullText).
+ */
 function tlsTrustHeadline(endpoint: string, reason: TlsFailureReason): string {
 	const host = hostOf(endpoint) || endpoint;
 	switch (reason) {
 		case "hostname-mismatch":
-			return `TLS certificate rejected by this device: ${host} — the endpoint answered, but its certificate does not cover this host name.`;
+			return `Certificate does not match ${host}`;
 		case "expired":
-			return `TLS certificate rejected by this device: ${host} — the endpoint answered, but its certificate is outside its validity window.`;
+			return `Certificate of ${host} is expired`;
 		default:
-			return `TLS certificate rejected by this device: ${host} — the endpoint answered, but this device does not trust the root its certificate chain ends at.`;
+			return `Certificate of ${host} is not trusted by this device`;
 	}
 }
 
-/** The reasons, spelled out, plus the ways out. */
-function tlsTrustAdvice(reason: TlsFailureReason, detail: string): string[] {
-	const lines: string[] = [];
+/**
+ * The short lines shown under the headline: the cause and the way out.
+ *
+ * One line each, no sentences that need a paragraph of their own — the
+ * detail belongs in the copied text, not in the dialog.
+ */
+function tlsTrustAdvice(reason: TlsFailureReason): string[] {
 	switch (reason) {
 		case "hostname-mismatch":
-			lines.push(`Platform said: ${detail}`);
-			lines.push("This is a certificate problem, not a network problem.");
-			lines.push("Fix: correct the endpoint address in the plugin settings.");
-			break;
+			return [
+				"The endpoint answered, but the certificate is for a different name.",
+				"Fix: correct the endpoint address in the plugin settings.",
+			];
 		case "expired":
-			lines.push(`Platform said: ${detail}`);
-			lines.push("This is a certificate problem, not a network problem.");
-			lines.push(
-				"Fix: check the device's date and time (a wrong clock breaks every certificate), or wait for the provider to renew the certificate."
-			);
-			break;
+			return [
+				"The endpoint answered, but the certificate is out of date.",
+				"Fix: check the device's date and time, or wait for a renewal.",
+			];
 		default:
-			lines.push(`Platform said: ${detail}`);
-			lines.push(
-				"This is a certificate-trust problem, not a network problem: the endpoint answered, and the handshake was refused because the device's certificate store does not trust the chain's root."
-			);
-			lines.push("Fix, in order of how likely it is to work:");
-			lines.push(
-				"1. Update the OS. Certificate roots ship with OS updates, and a root issued in the last couple of years is simply missing from older systems."
-			);
-			lines.push(
-				"2. Point the plugin at another endpoint host for the same bucket whose chain is rooted in an older, widely trusted CA. The bucket, keys and region stay the same — only the hostname changes."
-			);
-			lines.push(
-				"3. Install that root into the system certificate store. On Android, apps ignore user-installed roots, so this needs a system-level install."
-			);
-			lines.push(
-				"scripts/s3-chain.mjs prints the chain of any endpoint, and docs/troubleshooting.md explains which hosts are affected."
-			);
-			break;
+			return [
+				"The endpoint answered, but this device does not trust the root its certificate chain ends at.",
+				"Fix, most likely first:",
+				"1. Update the OS — certificate roots ship with OS updates.",
+				"2. Use another endpoint host for the same bucket (same bucket, keys and region).",
+				"3. Install that root into the system certificate store.",
+			];
 	}
-	return lines;
 }
 
 /**
@@ -271,7 +267,7 @@ function tlsTrustAdvice(reason: TlsFailureReason, detail: string): string[] {
  * and the certificate was the problem.
  */
 export class S3TlsTrustError extends Error {
-	/** The advice lines, for UIs that can show more than one paragraph. */
+	/** Short lines for a dialog. */
 	readonly advice: string[];
 
 	constructor(
@@ -281,12 +277,50 @@ export class S3TlsTrustError extends Error {
 	) {
 		super(tlsTrustHeadline(endpoint, reason));
 		this.name = "S3TlsTrustError";
-		this.advice = tlsTrustAdvice(reason, detail);
+		this.advice = tlsTrustAdvice(reason);
 	}
 
-	/** Headline plus advice, one line per entry. */
+	/**
+	 * The whole story in one block, for the clipboard.
+	 *
+	 * A dialog cannot hold this and a phone makes selecting text in a small
+	 * window painful, so the user copies it instead — to a bug report, to
+	 * chat, to themselves in half an hour.
+	 */
 	get fullText(): string {
-		return [this.message, ...this.advice].join("\n");
+		const lines = [
+			this.message,
+			"",
+			`Endpoint: ${this.endpoint}`,
+			`Reason: ${this.reason}`,
+			`Platform said: ${this.detail}`,
+			"",
+		];
+		if (this.reason === "untrusted-root") {
+			lines.push(
+				"The endpoint answered, but the device's certificate store does not trust the root the chain ends at. This is a certificate-trust problem, not a network problem.",
+				"",
+				"Fix, in order of how likely it is to work:",
+				"1. Update the OS. Certificate roots ship with OS updates, and a root issued in the last couple of years is simply missing from older systems.",
+				"2. Point the plugin at another endpoint host for the same bucket whose chain is rooted in an older, widely trusted CA. The bucket, keys and region stay the same — only the hostname changes.",
+				"3. Install that root into the system certificate store. On Android, apps ignore user-installed roots, so this needs a system-level install.",
+				"",
+				"scripts/s3-chain.mjs prints the chain of any endpoint, and docs/troubleshooting.md explains which hosts are affected."
+			);
+		} else if (this.reason === "hostname-mismatch") {
+			lines.push(
+				"The endpoint answered, but the certificate it presented does not cover this host name. This is a certificate problem, not a network problem.",
+				"",
+				"Fix: correct the endpoint address in the plugin settings."
+			);
+		} else {
+			lines.push(
+				"The endpoint answered, but its certificate is outside its validity window. This is a certificate problem, not a network problem.",
+				"",
+				"Fix: check the device's date and time (a wrong clock breaks every certificate), or wait for the provider to renew the certificate."
+			);
+		}
+		return lines.join("\n");
 	}
 }
 
@@ -309,15 +343,26 @@ export interface ErrorReport {
 	message: string;
 	/** What to do about it, one step per line. Empty for ordinary errors. */
 	advice: string[];
+	/**
+	 * The whole story in one block, for the clipboard.
+	 *
+	 * A dialog on a phone cannot hold it, and selecting text in a small
+	 * window is a pain — so the user copies this instead.
+	 */
+	fullText: string;
 }
 
-/** Splits any error into a headline and advice lines. */
+/** Splits any error into a headline, advice lines and a copyable block. */
 export function describeError(error: unknown): ErrorReport {
 	if (error instanceof S3TlsTrustError) {
-		return { message: error.message, advice: error.advice };
+		return {
+			message: error.message,
+			advice: error.advice,
+			fullText: error.fullText,
+		};
 	}
 	const message = error instanceof Error ? error.message : String(error);
-	return { message, advice: [] };
+	return { message, advice: [], fullText: message };
 }
 
 /**

@@ -295,7 +295,35 @@ describe("TLS trust failures — a refused certificate is not a dead network", (
 
 		expect(error).toBeInstanceOf(S3TlsTrustError);
 		expect(error.detail).toBe("self-signed certificate");
-		expect(error.advice.join(" ")).toContain("self-signed certificate");
+		// The platform's wording belongs in the copyable block, not in the
+		// short lines of the dialog.
+		expect(error.fullText).toContain("self-signed certificate");
+		expect(error.advice.join(" ")).not.toContain("self-signed certificate");
+	});
+
+	it("keeps the dialog text short and puts the story in the copyable block", async () => {
+		vi.mocked(requestUrl).mockRejectedValue(androidTrustError());
+
+		const error = await probeConnection("https://s3.example.com", {
+			timeoutMs: 10,
+			attempts: 1,
+		}).catch((e) => e);
+
+		// The headline is one line.
+		expect(error.message.split("\n")).toHaveLength(1);
+		expect(error.message.length).toBeLessThan(80);
+		// Every advice line is one line, and short enough to read on a phone.
+		for (const line of error.advice) {
+			expect(line).not.toContain("\n");
+			expect(line.length).toBeLessThan(120);
+		}
+		// The copyable block holds the details: endpoint, reason, the
+		// platform's wording and all three ways out.
+		expect(error.fullText).toContain("https://s3.example.com");
+		expect(error.fullText).toContain("Trust anchor for certification path not found");
+		expect(error.fullText).toContain("Update the OS");
+		expect(error.fullText).toContain("another endpoint host");
+		expect(error.fullText.length).toBeGreaterThan(error.message.length);
 	});
 
 	it("reports a refused certificate instead of an unreachable host", async () => {

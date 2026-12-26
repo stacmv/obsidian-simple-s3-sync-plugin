@@ -11,6 +11,7 @@ import {
 	setRequestSignal,
 } from "./s3";
 import { isLockStale } from "./manifest";
+import { copyText } from "./clipboard";
 import { SyncProgressModal } from "./modal";
 import { BackgroundSync, BackgroundSnapshot } from "./background";
 import type { S3Client } from "@aws-sdk/client-s3";
@@ -283,9 +284,20 @@ export default class SimpleS3SyncPlugin extends Plugin {
 		} catch (e: any) {
 			// A refused certificate is not a network problem; the notice must
 			// not send the reader to the router.
+			//
+			// A toast cannot hold the whole story and its text is awkward to
+			// select on a phone, so the notice stays short and the details go
+			// to the clipboard.
 			const report = describeError(e);
-			new Notice(`S3 Sync: ${report.message}\n${report.advice.join("\n")}`, 15000);
-			console.error("S3 Sync connection test failed:", e);
+			new Notice(`S3 Sync: ${report.message}`, 10000);
+			const copied = await copyText(report.fullText);
+			new Notice(
+				copied
+					? "S3 Sync: error details copied to the clipboard."
+					: "S3 Sync: see the console for the full error.",
+				6000
+			);
+			console.error("S3 Sync connection test failed:", e, report.fullText);
 		}
 	}
 

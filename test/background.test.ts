@@ -134,6 +134,9 @@ describe("BackgroundSync", () => {
 		// trip through the snapshot, not be flattened into one string.
 		expect(final.errorAdvice.length).toBeGreaterThan(0);
 		expect(final.errorAdvice.join(" ")).toMatch(/Update the OS/);
+		// And the copyable block carries the details the dialog cannot hold.
+		expect(final.errorFullText).toContain("s3.example.com");
+		expect(final.errorFullText).toContain("Trust anchor for certification path not found");
 	});
 
 	it("stops notifying a listener after it unsubscribes", async () => {
